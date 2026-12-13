@@ -72,4 +72,44 @@ if null_passenger > 0:
 if out_of_range > 0:
     print(f"[WARN] {out_of_range:,} baris di luar Januari 2026 (perlu difilter saat transformasi).")
 
+    # 6. Cek rentang nilai valid (jarak perjalanan & tarif)
+print("\n=== 6. Value Range Checks (trip_distance & fare_amount) ===")
+con.sql(f"""
+    SELECT
+        MIN(trip_distance) AS min_dist,
+        MAX(trip_distance) AS max_dist,
+        COUNT(*) FILTER (WHERE trip_distance <= 0) AS non_positive_dist,
+        MIN(fare_amount) AS min_fare,
+        MAX(fare_amount) AS max_fare,
+        COUNT(*) FILTER (WHERE fare_amount < 0) AS negative_fare
+    FROM {TABLE}
+""").show()
+
+non_positive_dist, negative_fare = con.execute(f"""
+    SELECT
+        COUNT(*) FILTER (WHERE trip_distance <= 0),
+        COUNT(*) FILTER (WHERE fare_amount < 0)
+    FROM {TABLE}
+""").fetchall()[0]
+
+if non_positive_dist > 0:
+    print(f"[WARN] {non_positive_dist:,} baris memiliki trip_distance <= 0.")
+if negative_fare > 0:
+    print(f"[WARN] {negative_fare:,} baris memiliki fare_amount negatif (kemungkinan refund/void).")
+
+# 7. Verifikasi perkiraan jumlah baris per partisi/bulan
+print("\n=== 7. Monthly Partition Row Count Checks ===")
+monthly_tables = [
+    "raw_green_trips_2026_01",
+    "raw_green_trips_2026_02",
+]
+MIN_EXPECTED_ROWS = 10_000
+
+for tbl in monthly_tables:
+    row_count = con.execute(f"SELECT COUNT(*) FROM {tbl}").fetchall()[0][0]
+    assert row_count >= MIN_EXPECTED_ROWS, (
+        f"{tbl} hanya memiliki {row_count:,} baris (di bawah batas {MIN_EXPECTED_ROWS:,})!"
+    )
+    print(f"[PASS] {tbl}: {row_count:,} baris (>= {MIN_EXPECTED_ROWS:,})")
+
 con.close()

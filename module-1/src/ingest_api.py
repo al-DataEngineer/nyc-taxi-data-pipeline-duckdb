@@ -1,18 +1,11 @@
-import requests
-import json
-from pathlib import Path
 import duckdb
 import requests
 
-API_URL = "https://jsonplaceholder.typicode.com/posts"
+API_URL = "https://jsonplaceholder.typicode.com/users"
 DB_PATH = "nyc_taxi.duckdb"
-RAW_JSON_PATH = Path("data/api_posts.json")
-
-API_URL = "https://jsonplaceholder.typicode.com/posts"
 
 
-def fetch_paginated_posts(limit: int = 25) -> list[dict]:
-    
+def fetch_paginated_users(limit: int = 4) -> list[dict]:
     all_records = []
     page = 1
 
@@ -24,43 +17,71 @@ def fetch_paginated_posts(limit: int = 25) -> list[dict]:
         )
         response.raise_for_status()
         batch = response.json()
-        
 
-        # Berhenti jika halaman sudah kosong
         if not batch:
             break
 
         all_records.extend(batch)
-        print(f"[page {page}] Mengambil {len(batch)} data (total: {len(all_records)})")
+        print(f"[page {page}] Mengambil {len(batch)} user (total: {len(all_records)})")
         page += 1
+
     return all_records
 
-def save_and_load_to_duckdb(records: list[dict]):
-    # 1. Buat folder data/ jika belum ada, lalu simpan JSON mentah
-    RAW_JSON_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(RAW_JSON_PATH, "w", encoding="utf-8") as f:
-        json.dump(records, f, indent=2)
 
-    # 2. Muat JSON ke DuckDB berdampingan dengan tabel taksi
+def normalize_users(records: list[dict]) -> list[tuple]:
+    rows = []
+    for item in records:
+        address = item.get("address", {})
+        geo = address.get("geo", {})
+        company = item.get("company", {})
+
+        rows.append((
+            item["id"],
+            item["name"],
+            item["email"],
+            address.get("city"),
+            float(geo["lat"]) if geo.get("lat") else None,
+            float(geo["lng"]) if geo.get("lng") else None,
+            company.get("name"),
+        ))
+    return rows
+
+
+def load_users_idempotent(rows: list[tuple]):
     con = duckdb.connect(DB_PATH)
-    con.execute(f"""
-        CREATE OR REPLACE TABLE raw_api_posts AS
-        SELECT * FROM read_json_auto('{RAW_JSON_PATH.as_posix()}')
+
+    # Skema eksplisit dengan PRIMARY KEY untuk mencegah duplikat
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS raw_api_users (
+            user_id INTEGER PRIMARY KEY,
+            name VARCHAR NOT NULL,
+            email VARCHAR,
+            city VARCHAR,
+            latitude DOUBLE,
+            longitude DOUBLE,
+            company_name VARCHAR,
+            ingested_at TIMESTAMP
+        )
     """)
 
-    print("\n=== Daftar Tabel di nyc_taxi.duckdb ===")
-    con.sql("SHOW TABLES").show()
+    # Pemuatan idempoten (upsert): aman dijalankan berulang kali
+    con.executemany("""
+        INSERT OR REPLACE INTO raw_api_users
+        VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    """, rows)
 
-    print("\n=== Contoh Data raw_api_posts ===")
+    total = con.execute("SELECT COUNT(*) FROM raw_api_users").fetchall()[0][0]
+    print(f"\nTotal baris di raw_api_users: {total}")
     con.sql("""
-        SELECT id, userId, LEFT(title, 35) AS short_title
-        FROM raw_api_posts
+        SELECT user_id, name, city, latitude, company_name
+        FROM raw_api_users
+        ORDER BY user_id
         LIMIT 5
     """).show()
     con.close()
 
 
 if __name__ == "__main__":
-    posts = fetch_paginated_posts(limit=25)
-    print(f"\nSelesai menarik API! Total terkumpul: {len(posts)} baris.")
-    save_and_load_to_duckdb(posts)
+    raw_users = fetch_paginated_users(limit=4)
+    normalized_rows = normalize_users(raw_users)
+    load_users_idempotent(normalized_rows)
