@@ -1,5 +1,5 @@
-import duckdb
 import argparse
+
 import duckdb
 
 DB_PATH = "nyc_taxi.duckdb"
